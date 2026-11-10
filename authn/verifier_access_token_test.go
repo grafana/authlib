@@ -103,6 +103,26 @@ func TestAccessToken_getIdentityActor(t *testing.T) {
 		actor := claims.getIdentityActor()
 		assert.Equal(t, "nested-user-actor", actor.Subject)
 	})
+
+	t.Run("innermost render actor", func(t *testing.T) {
+		claims := AccessTokenClaims{
+			Actor: &ActorClaims{
+				Subject: "outer-service-actor",
+				IDTokenClaims: IDTokenClaims{
+					Type: types.TypeAccessPolicy,
+				},
+				Actor: &ActorClaims{
+					Subject: "render:0",
+					IDTokenClaims: IDTokenClaims{
+						Type: types.TypeRenderService,
+					},
+				},
+			},
+		}
+
+		actor := claims.getIdentityActor()
+		assert.Equal(t, "render:0", actor.Subject)
+	})
 }
 
 func TestAccessToken_IsOnBehalfOfUser(t *testing.T) {
@@ -140,6 +160,18 @@ func TestAccessToken_IsOnBehalfOfUser(t *testing.T) {
 			Actor: &ActorClaims{
 				IDTokenClaims: IDTokenClaims{
 					Type: types.TypeAnonymous,
+				},
+			},
+		}
+
+		assert.True(t, claims.IsOnBehalfOfUser())
+	})
+
+	t.Run("render actor", func(t *testing.T) {
+		claims := AccessTokenClaims{
+			Actor: &ActorClaims{
+				IDTokenClaims: IDTokenClaims{
+					Type: types.TypeRenderService,
 				},
 			},
 		}
