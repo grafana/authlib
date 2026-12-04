@@ -33,6 +33,9 @@ type ServiceEvaluationResult struct {
 // CheckServicePermissions verifies if the service has the required permissions for an action:
 // - For direct service calls (access policy), it checks the service's own permissions.
 // - For calls made on behalf of a user (on-behalf-of), it checks the service's delegated permissions.
+//
+// This checks token permissions only. Callers must also enforce the request namespace;
+// a namespace embedded in an API group does not restrict the token's namespace.
 func CheckServicePermissions(authInfo types.AuthInfo, group, resource, verb string) ServiceEvaluationResult {
 	res := ServiceEvaluationResult{
 		ServiceCall: types.IsIdentityType(authInfo.GetIdentityType(), types.TypeAccessPolicy),
@@ -70,7 +73,7 @@ func groupMatches(permissionGroup, requestGroup string) bool {
 		return permissionGroup == requestGroup
 	}
 	// if granted permission is a wildcard, it must be allowlisted and the request must match
-	if !slices.Contains(allowedWildcardGroups, permissionGroup) {
+	if !IsAllowedWildcardGroup(permissionGroup) {
 		return false
 	}
 	suffix := permissionGroup[strings.LastIndex(permissionGroup, "*")+1:]
@@ -80,11 +83,14 @@ func groupMatches(permissionGroup, requestGroup string) bool {
 	}
 	// each "*" stands for exactly one non-empty segment without dots: "*.datasource.grafana.app"
 	// allows "prometheus" but not "prometheus.bad", and "*.*.x.grafana.app" allows "inventory.stacks-1"
-	segments := strings.Split(prefix, ".")
-	if len(segments) != strings.Count(permissionGroup, "*") {
-		return false
+	remaining := strings.Count(permissionGroup, "*")
+	for segment := range strings.SplitSeq(prefix, ".") {
+		if segment == "" || remaining == 0 {
+			return false
+		}
+		remaining--
 	}
-	return !slices.Contains(segments, "")
+	return remaining == 0
 }
 
 func hasPermissionInToken(tokenPermissions []string, group, resource, verb string) bool {
