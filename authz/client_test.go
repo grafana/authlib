@@ -2007,11 +2007,31 @@ func TestClient_SubresourcePermissions(t *testing.T) {
 		permissions []string
 		want        bool
 	}{
-		{"parent only", []string{parent}, false},
-		{"exact subresource", []string{subresource}, true},
-		{"sibling subresource", []string{"dashboard.grafana.app/dashboards/status:get"}, false},
-		{"combined", []string{parent, subresource}, true},
-		{"group-wide", []string{"dashboard.grafana.app:get"}, true},
+		{
+			name:        "parent only",
+			permissions: []string{parent},
+			want:        false,
+		},
+		{
+			name:        "exact subresource",
+			permissions: []string{subresource},
+			want:        true,
+		},
+		{
+			name:        "sibling subresource",
+			permissions: []string{"dashboard.grafana.app/dashboards/status:get"},
+			want:        false,
+		},
+		{
+			name:        "combined",
+			permissions: []string{parent, subresource},
+			want:        true,
+		},
+		{
+			name:        "group-wide",
+			permissions: []string{"dashboard.grafana.app:get"},
+			want:        true,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			client, server := setupAccessClient()
@@ -2043,9 +2063,27 @@ func TestClient_DelegatedSubresourcePermissions(t *testing.T) {
 		wantAllowed bool
 		wantCalls   int
 	}{
-		{"token denies", "dashboard.grafana.app/dashboards:get", true, false, 0},
-		{"user denies", "dashboard.grafana.app/dashboards/annotations:get", false, false, 1},
-		{"both allow", "dashboard.grafana.app/dashboards/annotations:get", true, true, 1},
+		{
+			name:        "token denies",
+			permission:  "dashboard.grafana.app/dashboards:get",
+			userAllowed: true,
+			wantAllowed: false,
+			wantCalls:   0,
+		},
+		{
+			name:        "user denies",
+			permission:  "dashboard.grafana.app/dashboards/annotations:get",
+			userAllowed: false,
+			wantAllowed: false,
+			wantCalls:   1,
+		},
+		{
+			name:        "both allow",
+			permission:  "dashboard.grafana.app/dashboards/annotations:get",
+			userAllowed: true,
+			wantAllowed: true,
+			wantCalls:   1,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			client, server := setupAccessClient()
@@ -2070,8 +2108,14 @@ func TestClient_BatchCheckSeparatesSubresourcePermissions(t *testing.T) {
 		name   string
 		checks []types.BatchCheckItem
 	}{
-		{"parent first", []types.BatchCheckItem{parent, subresource, sibling}},
-		{"subresource first", []types.BatchCheckItem{subresource, sibling, parent}},
+		{
+			name:   "parent first",
+			checks: []types.BatchCheckItem{parent, subresource, sibling},
+		},
+		{
+			name:   "subresource first",
+			checks: []types.BatchCheckItem{subresource, sibling, parent},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			client, server := setupAccessClient()
