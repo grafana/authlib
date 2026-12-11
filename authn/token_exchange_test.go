@@ -550,7 +550,7 @@ func Test_TokenExchangeClient_Exchange(t *testing.T) {
 	})
 }
 
-func signAccessToken(t *testing.T, expiresIn time.Duration) string {
+func signAccessToken(t testing.TB, expiresIn time.Duration) string {
 	signer, err := jose.NewSigner(jose.SigningKey{
 		Algorithm: jose.ES256,
 		Key:       testPrivateKey,
@@ -565,7 +565,7 @@ func signAccessToken(t *testing.T, expiresIn time.Duration) string {
 	return token
 }
 
-func signSubjectToken(t *testing.T, expiresIn time.Duration, subject string, actor *ActorClaims) string {
+func signSubjectToken(t testing.TB, expiresIn time.Duration, subject string, actor *ActorClaims) string {
 	signer, err := jose.NewSigner(jose.SigningKey{
 		Algorithm: jose.ES256,
 		Key:       testPrivateKey,

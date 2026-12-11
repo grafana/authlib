@@ -139,9 +139,9 @@ func (c *IDTokenDeriveClient) DeriveIDToken(ctx context.Context, subjectToken, n
 
 	// Prefixed so this never collides with a TokenExchangeClient cache entry, in case both
 	// clients ever shared a cache instance.
-	key := "derive-" + namespace + "-" + subjectTokenCacheKey(subjectToken)
+	key := "derive-" + namespace + "-" + c.tc.subjectTokenCacheKey(subjectToken)
 
-	token, hit, err := c.tc.getOrFetch(ctx, key, func() (string, error) {
+	token, hit, err := c.tc.getOrFetch(ctx, key, func(ctx context.Context) (string, error) {
 		data, err := json.Marshal(&deriveIDTokenRequestBody{SubjectToken: subjectToken, Namespace: namespace})
 		if err != nil {
 			return "", fmt.Errorf("%w: %w", ErrInvalidDeriveIDTokenResponse, err)
