@@ -323,8 +323,10 @@ func TestVerifier_VerifiedTokenCache(t *testing.T) {
 
 	t.Run("disabled for claim types without a deep copy", func(t *testing.T) {
 		type CustomClaims struct{ Groups []string }
-		verifier := NewVerifier[CustomClaims](VerifierConfig{VerifiedTokenCacheSize: 10}, TokenTypeID, &countingKeyRetriever{})
-		assert.Nil(t, verifier.verified)
+		cfg := VerifierConfig{VerifiedTokenCacheSize: 10}
+		assert.Nil(t, NewVerifier[CustomClaims](cfg, TokenTypeID, &countingKeyRetriever{}).verified)
+		assert.Nil(t, NewVerifier[*ActorClaims](cfg, TokenTypeID, &countingKeyRetriever{}).verified)
+		assert.Nil(t, NewVerifier[ActorClaims](cfg, TokenTypeID, &countingKeyRetriever{}).verified)
 	})
 
 	t.Run("disabled with zero size", func(t *testing.T) {

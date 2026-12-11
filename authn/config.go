@@ -22,7 +22,7 @@ func (c *VerifierConfig) RegisterFlags(prefix string, fs *flag.FlagSet) {
 		c.AllowedAudiences = jwt.Audience(strings.Split(v, ","))
 		return nil
 	})
-	fs.IntVar(&c.VerifiedTokenCacheSize, prefix+".verified-token-cache-size", 0, "Number of verified tokens to cache. Expiry is checked on lookup; unrequested entries stay until evicted. 0 disables the cache.")
+	fs.IntVar(&c.VerifiedTokenCacheSize, prefix+".verified-token-cache-size", c.VerifiedTokenCacheSize, "Number of verified tokens to cache. Expiry is checked on lookup; unrequested entries stay until evicted. 0 disables the cache.")
 }
 
 type KeyRetrieverConfig struct {

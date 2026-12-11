@@ -19,6 +19,15 @@ func TestVerifierConfig_RegisterFlags(t *testing.T) {
 	require.Equal(t, 100, cfg.VerifiedTokenCacheSize)
 }
 
+func TestVerifierConfig_RegisterFlagsKeepsConfiguredCacheSize(t *testing.T) {
+	cfg := VerifierConfig{VerifiedTokenCacheSize: 50}
+	fs := flag.NewFlagSet("test", flag.ContinueOnError)
+	cfg.RegisterFlags("test", fs)
+
+	require.NoError(t, fs.Parse(nil))
+	require.Equal(t, 50, cfg.VerifiedTokenCacheSize)
+}
+
 func TestKeyRetrieverConfig_RegisterFlags(t *testing.T) {
 	var cfg KeyRetrieverConfig
 	fs := flag.NewFlagSet("test", flag.ContinueOnError)
