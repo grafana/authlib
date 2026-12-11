@@ -258,6 +258,24 @@ func TestVerifier_VerifiedTokenCache(t *testing.T) {
 		assert.Equal(t, 2, keys.gets)
 	})
 
+	t.Run("evicts the least recently used token", func(t *testing.T) {
+		verifier, keys := newVerifier(2)
+		a, b, c := signFirst(t), signFirst(t), signFirst(t)
+		verify := func(token string, wantGets int) {
+			t.Helper()
+			_, err := verifier.Verify(context.Background(), token)
+			require.NoError(t, err)
+			require.Equal(t, wantGets, keys.gets)
+		}
+
+		verify(a, 1)
+		verify(b, 2)
+		verify(a, 2) // hit, a is now more recent than b
+		verify(c, 3) // evicts b
+		verify(a, 3)
+		verify(b, 4)
+	})
+
 	t.Run("cached token is rejected and evicted once expired", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			verifier, keys := newVerifier(10)
