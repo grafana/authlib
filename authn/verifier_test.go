@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
+	"slices"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -197,10 +199,9 @@ func (k *countingKeyRetriever) Get(context.Context, string) (*jose.JSONWebKey, e
 }
 
 func TestVerifier_VerifiedTokenCache(t *testing.T) {
-	type CustomClaims struct{}
-	newVerifier := func(size int) (*VerifierBase[CustomClaims], *countingKeyRetriever) {
+	newVerifier := func(size int) (*VerifierBase[IDTokenClaims], *countingKeyRetriever) {
 		keys := &countingKeyRetriever{key: &jose.JSONWebKey{Key: firstKey.Public(), KeyID: firstKeyID, Algorithm: string(jose.ES256)}}
-		return NewVerifier[CustomClaims](VerifierConfig{AllowedAudiences: []string{"stack:1"}, VerifiedTokenCacheSize: size}, TokenTypeID, keys), keys
+		return NewVerifier[IDTokenClaims](VerifierConfig{AllowedAudiences: []string{"stack:1"}, VerifiedTokenCacheSize: size}, TokenTypeID, keys), keys
 	}
 
 	t.Run("hit skips verification and returns a copy", func(t *testing.T) {
@@ -216,6 +217,45 @@ func TestVerifier_VerifiedTokenCache(t *testing.T) {
 		assert.Empty(t, second.ID)
 		assert.Equal(t, token, second.token)
 		assert.Equal(t, 1, keys.gets)
+	})
+
+	t.Run("callers cannot modify cached claims", func(t *testing.T) {
+		keys := &countingKeyRetriever{key: &jose.JSONWebKey{Key: firstKey.Public(), KeyID: firstKeyID, Algorithm: string(jose.ES256)}}
+		cfg := VerifierConfig{VerifiedTokenCacheSize: 10}
+		auth := NewDefaultAuthenticator(NewAccessTokenVerifier(cfg, keys), NewIDTokenVerifier(cfg, keys))
+		exp := time.Now().Add(time.Hour).Truncate(time.Second)
+		provider := fakeTokenProvider{
+			at: benchSign(t, TokenTypeAccess, jwt.Claims{Audience: jwt.Audience{"b", "a"}, Expiry: jwt.NewNumericDate(exp)}, AccessTokenClaims{
+				Namespace: "stacks-1",
+				Scopes:    []string{"b", "a"},
+				Actor:     &ActorClaims{Subject: "user:1", IDTokenClaims: IDTokenClaims{Groups: []string{"b", "a"}}},
+			}),
+			id: benchSign(t, TokenTypeID, jwt.Claims{Expiry: jwt.NewNumericDate(exp)}, IDTokenClaims{
+				Namespace: "stacks-1",
+				Groups:    []string{"team-b", "team-a"},
+			}),
+		}
+
+		// The first round inserts into the cache, the later rounds hit it.
+		for range 3 {
+			info, err := auth.Authenticate(context.Background(), provider)
+			require.NoError(t, err)
+			require.Equal(t, []string{"team-b", "team-a"}, info.GetGroups())
+			require.Equal(t, []string{"b", "a"}, info.GetAudience())
+			slices.Sort(info.GetGroups())
+			slices.Sort(info.GetAudience())
+
+			at, err := auth.at.Verify(context.Background(), provider.at)
+			require.NoError(t, err)
+			require.Equal(t, []string{"b", "a"}, at.Rest.Scopes)
+			require.Equal(t, []string{"b", "a"}, at.Rest.Actor.Groups)
+			require.Equal(t, exp, at.Expiry.Time())
+			at.Rest.Scopes[0] = "changed"
+			at.Rest.Actor.Groups[0] = "changed"
+			at.Rest.Actor.Subject = "changed"
+			*at.Expiry = 0
+		}
+		assert.Equal(t, 2, keys.gets)
 	})
 
 	t.Run("cached token is rejected and evicted once expired", func(t *testing.T) {
@@ -248,6 +288,12 @@ func TestVerifier_VerifiedTokenCache(t *testing.T) {
 		assert.Zero(t, verifier.verified.Len())
 	})
 
+	t.Run("disabled for claim types without a deep copy", func(t *testing.T) {
+		type CustomClaims struct{ Groups []string }
+		verifier := NewVerifier[CustomClaims](VerifierConfig{VerifiedTokenCacheSize: 10}, TokenTypeID, &countingKeyRetriever{})
+		assert.Nil(t, verifier.verified)
+	})
+
 	t.Run("disabled with zero size", func(t *testing.T) {
 		verifier, keys := newVerifier(0)
 		token := signFirst(t)
@@ -259,6 +305,73 @@ func TestVerifier_VerifiedTokenCache(t *testing.T) {
 		assert.Nil(t, verifier.verified)
 		assert.Equal(t, 2, keys.gets)
 	})
+}
+
+// TestCloneClaims fills every field, so a field added to the claim types
+// without updating clone fails here instead of sharing memory between requests.
+func TestCloneClaims(t *testing.T) {
+	t.Run("access token", func(t *testing.T) {
+		var orig Claims[AccessTokenClaims]
+		fillForClone(t, reflect.ValueOf(&orig).Elem(), 3)
+		cloned := cloneClaims(orig)
+		require.Equal(t, orig, cloned)
+		requireNoSharedMemory(t, reflect.ValueOf(orig), reflect.ValueOf(cloned), "claims")
+	})
+	t.Run("id token", func(t *testing.T) {
+		var orig Claims[IDTokenClaims]
+		fillForClone(t, reflect.ValueOf(&orig).Elem(), 3)
+		cloned := cloneClaims(orig)
+		require.Equal(t, orig, cloned)
+		requireNoSharedMemory(t, reflect.ValueOf(orig), reflect.ValueOf(cloned), "claims")
+	})
+}
+
+func fillForClone(t *testing.T, v reflect.Value, depth int) {
+	switch v.Kind() {
+	case reflect.String:
+		v.SetString("x")
+	case reflect.Bool:
+		v.SetBool(true)
+	case reflect.Int, reflect.Int64:
+		v.SetInt(1)
+	case reflect.Slice:
+		s := reflect.MakeSlice(v.Type(), 1, 1)
+		fillForClone(t, s.Index(0), depth)
+		v.Set(s)
+	case reflect.Pointer:
+		if depth > 0 {
+			p := reflect.New(v.Type().Elem())
+			fillForClone(t, p.Elem(), depth-1)
+			v.Set(p)
+		}
+	case reflect.Struct:
+		for _, field := range v.Fields() {
+			if field.CanSet() {
+				fillForClone(t, field, depth)
+			}
+		}
+	default:
+		t.Fatalf("unsupported kind %s in claims, extend clone and this test", v.Kind())
+	}
+}
+
+func requireNoSharedMemory(t *testing.T, a, b reflect.Value, path string) {
+	switch a.Kind() {
+	case reflect.Slice:
+		require.NotEqual(t, a.Pointer(), b.Pointer(), "%s shares its backing array", path)
+		for i := range a.Len() {
+			requireNoSharedMemory(t, a.Index(i), b.Index(i), fmt.Sprintf("%s[%d]", path, i))
+		}
+	case reflect.Pointer:
+		if !a.IsNil() {
+			require.NotEqual(t, a.Pointer(), b.Pointer(), "%s shares its pointer", path)
+			requireNoSharedMemory(t, a.Elem(), b.Elem(), path)
+		}
+	case reflect.Struct:
+		for i := range a.NumField() {
+			requireNoSharedMemory(t, a.Field(i), b.Field(i), path+"."+a.Type().Field(i).Name)
+		}
+	}
 }
 
 func signExpired(t *testing.T) string {

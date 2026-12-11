@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/go-jose/go-jose/v4"
@@ -77,7 +78,7 @@ type Verifier[T any] interface {
 
 func NewVerifier[T any](cfg VerifierConfig, typ TokenType, keys KeyRetriever) *VerifierBase[T] {
 	v := &VerifierBase[T]{cfg: cfg, tokenType: typ, keys: keys}
-	if cfg.VerifiedTokenCacheSize > 0 {
+	if _, ok := any(*new(T)).(claimsCloner[T]); ok && cfg.VerifiedTokenCacheSize > 0 {
 		// Only errors for a non-positive size.
 		v.verified, _ = lru.New[string, Claims[T]](cfg.VerifiedTokenCacheSize)
 	}
@@ -105,6 +106,7 @@ func (v *VerifierBase[T]) Verify(ctx context.Context, token string) (*Claims[T],
 			v.verified.Remove(token)
 			return nil, err
 		}
+		claims = cloneClaims(claims)
 		return &claims, nil
 	}
 
@@ -112,8 +114,32 @@ func (v *VerifierBase[T]) Verify(ctx context.Context, token string) (*Claims[T],
 	if err != nil {
 		return nil, err
 	}
-	v.verified.Add(token, *claims)
+	v.verified.Add(token, cloneClaims(*claims))
 	return claims, nil
+}
+
+// claimsCloner is implemented by claim types that support the verified token
+// cache. clone must return a copy that shares no slices or pointers with the
+// original, so one request cannot change the claims another request sees.
+type claimsCloner[T any] interface {
+	clone() T
+}
+
+func cloneClaims[T any](c Claims[T]) Claims[T] {
+	c.Audience = slices.Clone(c.Audience)
+	c.Expiry = cloneNumericDate(c.Expiry)
+	c.NotBefore = cloneNumericDate(c.NotBefore)
+	c.IssuedAt = cloneNumericDate(c.IssuedAt)
+	c.Rest = any(c.Rest).(claimsCloner[T]).clone()
+	return c
+}
+
+func cloneNumericDate(d *jwt.NumericDate) *jwt.NumericDate {
+	if d == nil {
+		return nil
+	}
+	c := *d
+	return &c
 }
 
 func (v *VerifierBase[T]) verify(ctx context.Context, token string) (*Claims[T], error) {

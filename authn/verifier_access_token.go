@@ -2,6 +2,7 @@ package authn
 
 import (
 	"context"
+	"slices"
 
 	"github.com/grafana/authlib/types"
 )
@@ -58,6 +59,24 @@ func (c AccessTokenClaims) getIdentityActor() *ActorClaims {
 
 func (c AccessTokenClaims) IsOnBehalfOfUser() bool {
 	return c.getIdentityActor() != nil
+}
+
+func (c AccessTokenClaims) clone() AccessTokenClaims {
+	c.Scopes = slices.Clone(c.Scopes)
+	c.Permissions = slices.Clone(c.Permissions)
+	c.DelegatedPermissions = slices.Clone(c.DelegatedPermissions)
+	c.Actor = c.Actor.clone()
+	return c
+}
+
+func (a *ActorClaims) clone() *ActorClaims {
+	if a == nil {
+		return nil
+	}
+	c := *a
+	c.IDTokenClaims = a.IDTokenClaims.clone()
+	c.Actor = a.Actor.clone()
+	return &c
 }
 
 func NewAccessTokenVerifier(cfg VerifierConfig, keys KeyRetriever) *AccessTokenVerifier {

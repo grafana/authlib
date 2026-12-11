@@ -37,7 +37,7 @@ func benchKeys(b *testing.B) KeyRetriever {
 	return NewKeyRetriever(KeyRetrieverConfig{SigningKeysURL: server.URL})
 }
 
-func benchSign(b *testing.B, typ TokenType, std jwt.Claims, rest any) string {
+func benchSign(b testing.TB, typ TokenType, std jwt.Claims, rest any) string {
 	signer, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.ES256, Key: firstKey}, &jose.SignerOptions{
 		ExtraHeaders: map[jose.HeaderKey]any{"kid": firstKeyID, "typ": typ},
 	})
