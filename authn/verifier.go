@@ -8,6 +8,7 @@ import (
 
 	"github.com/go-jose/go-jose/v4"
 	"github.com/go-jose/go-jose/v4/jwt"
+	lru "github.com/hashicorp/golang-lru/v2"
 )
 
 type TokenType = string
@@ -75,17 +76,47 @@ type Verifier[T any] interface {
 }
 
 func NewVerifier[T any](cfg VerifierConfig, typ TokenType, keys KeyRetriever) *VerifierBase[T] {
-	return &VerifierBase[T]{cfg, typ, keys}
+	v := &VerifierBase[T]{cfg: cfg, tokenType: typ, keys: keys}
+	if cfg.VerifiedTokenCacheSize > 0 {
+		// Only errors for a non-positive size.
+		v.verified, _ = lru.New[string, Claims[T]](cfg.VerifiedTokenCacheSize)
+	}
+	return v
 }
 
 type VerifierBase[T any] struct {
 	cfg       VerifierConfig
 	tokenType TokenType
 	keys      KeyRetriever
+	// verified holds claims of tokens whose signature was verified, keyed by
+	// the raw token. Nil when the cache is disabled.
+	verified *lru.Cache[string, Claims[T]]
 }
 
 // Verify will parse and verify provided token, if `AllowedAudiences` was configured those will be validated as well.
 func (v *VerifierBase[T]) Verify(ctx context.Context, token string) (*Claims[T], error) {
+	if v.verified == nil {
+		return v.verify(ctx, token)
+	}
+
+	if claims, ok := v.verified.Get(token); ok {
+		// The signature does not change, but expiry and not-before depend on the current time.
+		if err := v.validate(claims); err != nil {
+			v.verified.Remove(token)
+			return nil, err
+		}
+		return &claims, nil
+	}
+
+	claims, err := v.verify(ctx, token)
+	if err != nil {
+		return nil, err
+	}
+	v.verified.Add(token, *claims)
+	return claims, nil
+}
+
+func (v *VerifierBase[T]) verify(ctx context.Context, token string) (*Claims[T], error) {
 	parsed, err := Parse(token)
 	if err != nil {
 		return nil, err
@@ -112,14 +143,21 @@ func (v *VerifierBase[T]) Verify(ctx context.Context, token string) (*Claims[T],
 		return nil, err
 	}
 
+	if err := v.validate(claims); err != nil {
+		return nil, err
+	}
+
+	return &claims, nil
+}
+
+func (v *VerifierBase[T]) validate(claims Claims[T]) error {
 	if err := claims.Validate(jwt.Expected{
 		AnyAudience: jwt.Audience(v.cfg.AllowedAudiences),
 		Time:        time.Now(),
 	}); err != nil {
-		return nil, mapErr(err)
+		return mapErr(err)
 	}
-
-	return &claims, nil
+	return nil
 }
 
 // Parse is also used in the Auth API to parse the raw token

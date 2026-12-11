@@ -13,9 +13,10 @@ func TestVerifierConfig_RegisterFlags(t *testing.T) {
 	fs := flag.NewFlagSet("test", flag.ContinueOnError)
 	cfg.RegisterFlags("test", fs)
 
-	err := fs.Parse([]string{"-test.allowed-audiences", "a,b,c"})
+	err := fs.Parse([]string{"-test.allowed-audiences", "a,b,c", "-test.verified-token-cache-size", "100"})
 	require.NoError(t, err)
 	require.Equal(t, jwt.Audience{"a", "b", "c"}, cfg.AllowedAudiences)
+	require.Equal(t, 100, cfg.VerifiedTokenCacheSize)
 }
 
 func TestKeyRetrieverConfig_RegisterFlags(t *testing.T) {

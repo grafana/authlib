@@ -36,8 +36,11 @@ func NewAuthenticator(cfg *AuthenticatorConfig, tracer trace.Tracer) func(ctx co
 	}, authn.WithHTTPClientKeyRetrieverOpt(client))
 
 	auth := authn.NewDefaultAuthenticator(
-		authn.NewAccessTokenVerifier(authn.VerifierConfig{AllowedAudiences: cfg.AllowedAudiences}, kr),
-		authn.NewIDTokenVerifier(authn.VerifierConfig{}, kr),
+		authn.NewAccessTokenVerifier(authn.VerifierConfig{
+			AllowedAudiences:       cfg.AllowedAudiences,
+			VerifiedTokenCacheSize: cfg.VerifiedTokenCacheSize,
+		}, kr),
+		authn.NewIDTokenVerifier(authn.VerifierConfig{VerifiedTokenCacheSize: cfg.VerifiedTokenCacheSize}, kr),
 	)
 
 	return NewAuthenticatorInterceptor(auth, tracer)

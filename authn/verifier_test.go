@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/go-jose/go-jose/v4"
@@ -182,6 +183,81 @@ func TestVerifier_Verify(t *testing.T) {
 		claims, err := verifier.Verify(context.Background(), signFirst(t))
 		assert.NoError(t, err)
 		assert.NotNil(t, claims)
+	})
+}
+
+type countingKeyRetriever struct {
+	key  *jose.JSONWebKey
+	gets int
+}
+
+func (k *countingKeyRetriever) Get(context.Context, string) (*jose.JSONWebKey, error) {
+	k.gets++
+	return k.key, nil
+}
+
+func TestVerifier_VerifiedTokenCache(t *testing.T) {
+	type CustomClaims struct{}
+	newVerifier := func(size int) (*VerifierBase[CustomClaims], *countingKeyRetriever) {
+		keys := &countingKeyRetriever{key: &jose.JSONWebKey{Key: firstKey.Public(), KeyID: firstKeyID, Algorithm: string(jose.ES256)}}
+		return NewVerifier[CustomClaims](VerifierConfig{AllowedAudiences: []string{"stack:1"}, VerifiedTokenCacheSize: size}, TokenTypeID, keys), keys
+	}
+
+	t.Run("hit skips verification and returns a copy", func(t *testing.T) {
+		verifier, keys := newVerifier(10)
+		token := signFirst(t)
+
+		first, err := verifier.Verify(context.Background(), token)
+		require.NoError(t, err)
+		first.ID = "changed"
+
+		second, err := verifier.Verify(context.Background(), token)
+		require.NoError(t, err)
+		assert.Empty(t, second.ID)
+		assert.Equal(t, token, second.token)
+		assert.Equal(t, 1, keys.gets)
+	})
+
+	t.Run("cached token is rejected and evicted once expired", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			verifier, keys := newVerifier(10)
+			token := signToken(t, firstKeyID, firstKey, time.Now().Add(2*time.Minute))
+
+			_, err := verifier.Verify(context.Background(), token)
+			require.NoError(t, err)
+
+			// Past expiry plus the default one minute leeway.
+			time.Sleep(4 * time.Minute)
+			claims, err := verifier.Verify(context.Background(), token)
+			assert.ErrorIs(t, err, ErrExpiredToken)
+			assert.Nil(t, claims)
+			assert.Equal(t, 1, keys.gets)
+			assert.Zero(t, verifier.verified.Len())
+		})
+	})
+
+	t.Run("failed verification is not cached", func(t *testing.T) {
+		verifier, keys := newVerifier(10)
+		token := signToken(t, firstKeyID, secondKey, time.Now().Add(time.Minute))
+
+		for range 2 {
+			_, err := verifier.Verify(context.Background(), token)
+			assert.Error(t, err)
+		}
+		assert.Equal(t, 2, keys.gets)
+		assert.Zero(t, verifier.verified.Len())
+	})
+
+	t.Run("disabled with zero size", func(t *testing.T) {
+		verifier, keys := newVerifier(0)
+		token := signFirst(t)
+
+		for range 2 {
+			_, err := verifier.Verify(context.Background(), token)
+			require.NoError(t, err)
+		}
+		assert.Nil(t, verifier.verified)
+		assert.Equal(t, 2, keys.gets)
 	})
 }
 
