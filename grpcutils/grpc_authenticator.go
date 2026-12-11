@@ -35,12 +35,17 @@ func NewAuthenticator(cfg *AuthenticatorConfig, tracer trace.Tracer) func(ctx co
 		SigningKeysURL: cfg.SigningKeysURL,
 	}, authn.WithHTTPClientKeyRetrieverOpt(client))
 
-	auth := authn.NewDefaultAuthenticator(
-		authn.NewAccessTokenVerifier(authn.VerifierConfig{AllowedAudiences: cfg.AllowedAudiences}, kr),
-		authn.NewIDTokenVerifier(authn.VerifierConfig{}, kr),
-	)
+	return NewAuthenticatorInterceptor(newDefaultAuthenticator(cfg, kr), tracer)
+}
 
-	return NewAuthenticatorInterceptor(auth, tracer)
+func newDefaultAuthenticator(cfg *AuthenticatorConfig, kr authn.KeyRetriever) *authn.DefaultAuthenticator {
+	return authn.NewDefaultAuthenticator(
+		authn.NewAccessTokenVerifier(authn.VerifierConfig{
+			AllowedAudiences:       cfg.AllowedAudiences,
+			VerifiedTokenCacheSize: cfg.VerifiedTokenCacheSize,
+		}, kr),
+		authn.NewIDTokenVerifier(authn.VerifierConfig{VerifiedTokenCacheSize: cfg.VerifiedTokenCacheSize}, kr),
+	)
 }
 
 func NewAuthenticatorInterceptor(auth authn.Authenticator, tracer trace.Tracer) func(ctx context.Context) (context.Context, error) {
