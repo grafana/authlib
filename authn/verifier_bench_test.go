@@ -34,7 +34,11 @@ func benchKeys(b *testing.B) KeyRetriever {
 		}})
 	}))
 	b.Cleanup(server.Close)
-	return NewKeyRetriever(KeyRetrieverConfig{SigningKeysURL: server.URL})
+	keys := NewKeyRetriever(KeyRetrieverConfig{SigningKeysURL: server.URL})
+	// Fetch the JWKS before timing, so no case pays for it.
+	_, err := keys.Get(context.Background(), firstKeyID)
+	require.NoError(b, err)
+	return keys
 }
 
 func benchSign(b testing.TB, typ TokenType, std jwt.Claims, rest any) string {
@@ -109,6 +113,11 @@ func BenchmarkVerifyAccessToken(b *testing.B) {
 		tokens := benchAccessTokens(b, c.tokens)
 		namespaces := benchNamespaces(c.tokens)
 		v := NewAccessTokenVerifier(benchVerifierConfig([]string{"storage"}, c.cacheSize), keys)
+		// Fill the cache, so hit cases hit from the first timed iteration.
+		for _, token := range tokens {
+			_, err := v.Verify(context.Background(), token)
+			require.NoError(b, err)
+		}
 		b.Run(c.name, func(b *testing.B) {
 			b.ReportAllocs()
 			i := 0
@@ -142,6 +151,10 @@ func BenchmarkDefaultAuthenticate(b *testing.B) {
 			NewAccessTokenVerifier(benchVerifierConfig([]string{"storage"}, size), keys),
 			NewIDTokenVerifier(benchVerifierConfig(nil, size), keys),
 		)
+		for _, p := range providers {
+			_, err := auth.Authenticate(context.Background(), p)
+			require.NoError(b, err)
+		}
 		name := "cache=off"
 		if size > 0 {
 			name = "cache=on"

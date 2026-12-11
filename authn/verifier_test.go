@@ -306,6 +306,21 @@ func TestVerifier_VerifiedTokenCache(t *testing.T) {
 		assert.Zero(t, verifier.verified.Len())
 	})
 
+	t.Run("signed token with a wrong audience is not cached", func(t *testing.T) {
+		verifier, keys := newVerifier(10)
+		token := benchSign(t, TokenTypeID, jwt.Claims{
+			Audience: jwt.Audience{"stack:2"},
+			Expiry:   jwt.NewNumericDate(time.Now().Add(time.Minute)),
+		}, IDTokenClaims{})
+
+		for range 2 {
+			_, err := verifier.Verify(context.Background(), token)
+			assert.ErrorIs(t, err, ErrInvalidAudience)
+		}
+		assert.Equal(t, 2, keys.gets)
+		assert.Zero(t, verifier.verified.Len())
+	})
+
 	t.Run("disabled for claim types without a deep copy", func(t *testing.T) {
 		type CustomClaims struct{ Groups []string }
 		verifier := NewVerifier[CustomClaims](VerifierConfig{VerifiedTokenCacheSize: 10}, TokenTypeID, &countingKeyRetriever{})
