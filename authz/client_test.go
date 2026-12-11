@@ -2008,9 +2008,9 @@ func TestClient_SubresourcePermissions(t *testing.T) {
 		want        bool
 	}{
 		{
-			name:        "parent only",
+			name:        "parent fallback during migration",
 			permissions: []string{parent},
-			want:        false,
+			want:        true,
 		},
 		{
 			name:        "exact subresource",
@@ -2065,10 +2065,24 @@ func TestClient_DelegatedSubresourcePermissions(t *testing.T) {
 	}{
 		{
 			name:        "token denies",
-			permission:  "dashboard.grafana.app/dashboards:get",
+			permission:  "dashboard.grafana.app/dashboards/status:get",
 			userAllowed: true,
 			wantAllowed: false,
 			wantCalls:   0,
+		},
+		{
+			name:        "parent fallback and user allow",
+			permission:  "dashboard.grafana.app/dashboards:get",
+			userAllowed: true,
+			wantAllowed: true,
+			wantCalls:   1,
+		},
+		{
+			name:        "parent fallback still checks user",
+			permission:  "dashboard.grafana.app/dashboards:get",
+			userAllowed: false,
+			wantAllowed: false,
+			wantCalls:   1,
 		},
 		{
 			name:        "user denies",
@@ -2096,6 +2110,39 @@ func TestClient_DelegatedSubresourcePermissions(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, tc.wantAllowed, result.Allowed)
 			require.Len(t, server.checkReqs, tc.wantCalls)
+			if tc.wantCalls > 0 {
+				require.Equal(t, "annotations", server.checkReqs[0].Subresource)
+			}
+		})
+	}
+}
+
+func TestClient_BatchCheckParentFallback(t *testing.T) {
+	for _, mode := range []string{"direct", "delegated"} {
+		t.Run(mode, func(t *testing.T) {
+			client, server := setupAccessClient()
+			server.checkRes = &authzv1.CheckResponse{Allowed: false}
+			caller := subresourceCaller([]string{"dashboard.grafana.app/dashboards:get"}, mode == "delegated")
+			result, err := client.BatchCheck(t.Context(), caller, types.BatchCheckRequest{
+				Namespace: "stacks-12",
+				Checks: []types.BatchCheckItem{{
+					CorrelationID: "one",
+					Group:         "dashboard.grafana.app",
+					Resource:      "dashboards",
+					Subresource:   "annotations",
+					Verb:          "get",
+					Name:          "item",
+				}},
+			})
+			require.NoError(t, err)
+			if mode == "direct" {
+				require.True(t, result.Results["one"].Allowed)
+				require.Empty(t, server.batchCheckReqs)
+			} else {
+				require.False(t, result.Results["one"].Allowed)
+				require.Len(t, server.batchCheckReqs, 1)
+				require.Equal(t, "annotations", server.batchCheckReqs[0].Checks[0].Subresource)
+			}
 		})
 	}
 }
