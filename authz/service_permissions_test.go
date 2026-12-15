@@ -1,10 +1,135 @@
 package authz
 
 import (
+	"bytes"
+	"encoding/json"
+	"log/slog"
 	"testing"
 
+	"github.com/go-jose/go-jose/v4/jwt"
+	"github.com/grafana/authlib/authn"
+	"github.com/grafana/authlib/types"
 	"github.com/stretchr/testify/require"
 )
+
+func TestServicePermissions_ParentFallbackLogsMigration(t *testing.T) {
+	for _, mode := range []string{"direct", "delegated"} {
+		t.Run(mode, func(t *testing.T) {
+			logs := captureServicePermissionLogs(t)
+			claims := authn.AccessTokenClaims{
+				Namespace:       "stacks-12",
+				ServiceIdentity: "query-service",
+				Permissions:     []string{"*.datasource.grafana.app/datasources:create"},
+			}
+			wantSubject := "access-policy:query-service"
+			wantInnermostService := "query-service"
+			if mode == "delegated" {
+				claims.DelegatedPermissions = claims.Permissions
+				claims.Permissions = []string{"unrelated.grafana.app:*"}
+				claims.Actor = &authn.ActorClaims{
+					Subject:         "user:1",
+					ServiceIdentity: "original-service",
+					IDTokenClaims:   authn.IDTokenClaims{Type: types.TypeUser, Identifier: "1"},
+				}
+				wantSubject = "user:1"
+				wantInnermostService = "original-service"
+			}
+			caller := authn.NewAccessTokenAuthInfo(authn.Claims[authn.AccessTokenClaims]{
+				Claims: jwt.Claims{Subject: "access-policy:query-service"},
+				Rest:   claims,
+			})
+
+			result := CheckServicePermissions(caller, "prometheus.datasource.grafana.app", "datasources", "query", "create")
+			require.True(t, result.Allowed)
+			require.Equal(t, mode == "direct", result.ServiceCall)
+			require.Equal(t, []string{"*.datasource.grafana.app/datasources:create"}, result.Permissions)
+
+			var event map[string]any
+			require.NoError(t, json.Unmarshal(logs.Bytes(), &event))
+			require.Contains(t, event, "time")
+			delete(event, "time")
+			require.Equal(t, map[string]any{
+				"level":                      "INFO",
+				"msg":                        "Subresource permission allowed by parent grant during migration",
+				"event":                      "authz_subresource_parent_fallback",
+				"mode":                       mode,
+				"service_identity":           "query-service",
+				"innermost_service_identity": wantInnermostService,
+				"subject":                    wantSubject,
+				"namespace":                  "stacks-12",
+				"group":                      "prometheus.datasource.grafana.app",
+				"resource":                   "datasources",
+				"subresource":                "query",
+				"verb":                       "create",
+				"required_permission":        "prometheus.datasource.grafana.app/datasources/query:create",
+			}, event)
+		})
+	}
+}
+
+func TestServicePermissions_OnlyParentFallbackLogsMigration(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		permission  string
+		subresource string
+		wantAllowed bool
+	}{
+		{
+			name:        "explicit subresource grant",
+			permission:  "folder.grafana.app/folders/status:patch",
+			subresource: "status",
+			wantAllowed: true,
+		},
+		{
+			name:        "group-wide grant",
+			permission:  "folder.grafana.app:*",
+			subresource: "status",
+			wantAllowed: true,
+		},
+		{
+			name:        "parent request",
+			permission:  "folder.grafana.app/folders:patch",
+			wantAllowed: true,
+		},
+		{
+			name:        "wrong parent verb",
+			permission:  "folder.grafana.app/folders:get",
+			subresource: "status",
+		},
+		{
+			name:        "wrong parent resource",
+			permission:  "folder.grafana.app/other:patch",
+			subresource: "status",
+		},
+		{
+			name:        "wrong parent group",
+			permission:  "other.grafana.app/folders:patch",
+			subresource: "status",
+		},
+		{
+			name:        "sibling grant",
+			permission:  "folder.grafana.app/folders/children:patch",
+			subresource: "status",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			logs := captureServicePermissionLogs(t)
+			caller := subresourceCaller([]string{tc.permission}, false)
+			result := CheckServicePermissions(caller, "folder.grafana.app", "folders", tc.subresource, "patch")
+			require.Equal(t, tc.wantAllowed, result.Allowed)
+			require.Empty(t, logs.String())
+		})
+	}
+}
+
+func captureServicePermissionLogs(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	var logs bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	return &logs
+}
 
 func TestServicePermissions_SubresourceGroupWildcards(t *testing.T) {
 	caller := subresourceCaller([]string{"*.datasource.grafana.app/datasources/query:create"}, false)
@@ -83,7 +208,7 @@ func TestServicePermissions_SubresourceGrantDoesNotGrantParentOrSibling(t *testi
 	}
 }
 
-func TestServicePermissions_GetAllowsListForSameTarget(t *testing.T) {
+func TestServicePermissions_GetAllowsList(t *testing.T) {
 	caller := subresourceCaller([]string{"dashboard.grafana.app/dashboards:get"}, false)
 
 	t.Run("parent get grant allows parent list", func(t *testing.T) {
@@ -91,9 +216,9 @@ func TestServicePermissions_GetAllowsListForSameTarget(t *testing.T) {
 		require.True(t, result.Allowed)
 	})
 
-	t.Run("parent get grant does not allow subresource list", func(t *testing.T) {
+	t.Run("parent get grant allows subresource list during migration", func(t *testing.T) {
 		result := CheckServicePermissions(caller, "dashboard.grafana.app", "dashboards", "annotations", "list")
-		require.False(t, result.Allowed)
+		require.True(t, result.Allowed)
 	})
 }
 
@@ -109,7 +234,7 @@ func TestServicePermissions_LegacyActionVerbs(t *testing.T) {
 			require.Equal(t, !delegated, result.ServiceCall)
 			require.Equal(t, verb == "alert.rules.external:read", result.Allowed)
 		}
-		require.False(t, CheckServicePermissions(caller, "prometheus.datasource.grafana.app", "datasources", "query", "alert.rules.external:read").Allowed)
+		require.True(t, CheckServicePermissions(caller, "prometheus.datasource.grafana.app", "datasources", "query", "alert.rules.external:read").Allowed)
 	}
 }
 

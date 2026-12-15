@@ -1,9 +1,11 @@
 package authz
 
 import (
+	"log/slog"
 	"slices"
 	"strings"
 
+	"github.com/grafana/authlib/authn"
 	"github.com/grafana/authlib/types"
 )
 
@@ -35,6 +37,8 @@ type ServiceEvaluationResult struct {
 // - For calls made on behalf of a user (on-behalf-of), it checks the service's delegated permissions.
 //
 // Pass an empty subresource to check the parent resource.
+// During migration, a missing subresource grant falls back to the parent grant
+// and logs the dependency so callers can migrate before strict enforcement.
 func CheckServicePermissions(authInfo types.AuthInfo, group, resource, subresource, verb string) ServiceEvaluationResult {
 	res := ServiceEvaluationResult{
 		ServiceCall: types.IsIdentityType(authInfo.GetIdentityType(), types.TypeAccessPolicy),
@@ -45,6 +49,31 @@ func CheckServicePermissions(authInfo types.AuthInfo, group, resource, subresour
 		res.Permissions = authInfo.GetTokenDelegatedPermissions()
 	}
 	res.Allowed = hasPermissionInToken(res.Permissions, group, resource, subresource, verb)
+	if res.Allowed || subresource == "" {
+		return res
+	}
+
+	res.Allowed = hasPermissionInToken(res.Permissions, group, resource, "", verb)
+	if res.Allowed {
+		mode := "delegated"
+		if res.ServiceCall {
+			mode = "direct"
+		}
+		extra := authInfo.GetExtra()
+		slog.Info("Subresource permission allowed by parent grant during migration",
+			"event", "authz_subresource_parent_fallback",
+			"mode", mode,
+			"service_identity", strings.Join(extra[authn.ServiceIdentityKey], ","),
+			"innermost_service_identity", strings.Join(extra[authn.InnermostServiceIdentityKey], ","),
+			"subject", authInfo.GetSubject(),
+			"namespace", authInfo.GetNamespace(),
+			"group", group,
+			"resource", resource,
+			"subresource", subresource,
+			"verb", verb,
+			"required_permission", group+"/"+resource+"/"+subresource+":"+verb,
+		)
+	}
 	return res
 }
 
