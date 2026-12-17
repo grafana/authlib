@@ -31,6 +31,31 @@ func TestAuthInfo_NewAccessTokenAuthInfo(t *testing.T) {
 		authInfo := NewAccessTokenAuthInfo(at)
 		assert.Equal(t, "user-subject", authInfo.id.Subject)
 	})
+
+	t.Run("with render actor", func(t *testing.T) {
+		at := Claims[AccessTokenClaims]{
+			Claims: jwt.Claims{Subject: "access-policy:signer"},
+			Rest: AccessTokenClaims{
+				Permissions:          []string{"dashboard.grafana.app/dashboards:*"},
+				DelegatedPermissions: []string{"dashboard.grafana.app/dashboards:get"},
+				Actor: &ActorClaims{
+					Subject: "render:0",
+					IDTokenClaims: IDTokenClaims{
+						Identifier: "0",
+						Type:       types.TypeRenderService,
+						Role:       "Admin",
+					},
+				},
+			},
+		}
+
+		authInfo := NewAccessTokenAuthInfo(at)
+		assert.Equal(t, types.TypeRenderService, authInfo.GetIdentityType())
+		assert.Equal(t, "render:0", authInfo.GetSubject())
+		assert.Equal(t, "0", authInfo.GetIdentifier())
+		assert.Empty(t, authInfo.GetTokenPermissions())
+		assert.Equal(t, []string{"dashboard.grafana.app/dashboards:get"}, authInfo.GetTokenDelegatedPermissions())
+	})
 }
 
 func TestAuthInfo_NewIDTokenAuthInfo(t *testing.T) {
