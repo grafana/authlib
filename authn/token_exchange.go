@@ -148,7 +148,9 @@ type TokenExchangeResponse struct {
 	Token string
 }
 
-func (r TokenExchangeRequest) hash() (string, error) {
+// hash returns the cache key for r. subjectTokenKey is subjectTokenCacheKey(r.SubjectToken),
+// which the client memoizes.
+func (r TokenExchangeRequest) hash(subjectTokenKey string) (string, error) {
 	subjectKey, err := subjectCacheKey(r.Subject)
 	if err != nil {
 		return "", err
@@ -161,7 +163,7 @@ func (r TokenExchangeRequest) hash() (string, error) {
 	copy(audiences, r.Audiences)
 	sort.Strings(audiences)
 	br.WriteString(strings.Join(audiences, "-"))
-	br.WriteString(subjectTokenCacheKey(r.SubjectToken))
+	br.WriteString(subjectTokenKey)
 	br.WriteString(subjectKey)
 	br.WriteString(restrictedPermissionsCacheKey(r.RestrictedDelegatedPermissions))
 
@@ -265,12 +267,12 @@ func (c *TokenExchangeClient) Exchange(ctx context.Context, r TokenExchangeReque
 		return nil, ErrMutuallyExclusiveSubject
 	}
 
-	key, err := r.hash()
+	key, err := r.hash(c.tc.subjectTokenCacheKey(r.SubjectToken))
 	if err != nil {
 		return nil, fmt.Errorf("failed to build token exchange cache key: %w", err)
 	}
 
-	token, hit, err := c.tc.getOrFetch(ctx, key, func() (string, error) {
+	token, hit, err := c.tc.getOrFetch(ctx, key, func(ctx context.Context) (string, error) {
 		data, err := json.Marshal(&r)
 		if err != nil {
 			return "", fmt.Errorf("%w: %w", ErrInvalidExchangeResponse, err)
