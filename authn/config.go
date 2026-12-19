@@ -9,6 +9,12 @@ import (
 
 type VerifierConfig struct {
 	AllowedAudiences jwt.Audience `yaml:"allowedAudiences"`
+	// VerifiedTokenCacheSize is the number of verified tokens to keep, so repeated
+	// tokens skip signature verification and claims decoding. 0 disables the cache.
+	// Expiry is checked when a token is looked up; an entry that is not requested
+	// again stays in memory until newer tokens evict it.
+	// Only access and id token claims are cached; other claim types ignore this.
+	VerifiedTokenCacheSize int `yaml:"verifiedTokenCacheSize"`
 }
 
 func (c *VerifierConfig) RegisterFlags(prefix string, fs *flag.FlagSet) {
@@ -16,6 +22,7 @@ func (c *VerifierConfig) RegisterFlags(prefix string, fs *flag.FlagSet) {
 		c.AllowedAudiences = jwt.Audience(strings.Split(v, ","))
 		return nil
 	})
+	fs.IntVar(&c.VerifiedTokenCacheSize, prefix+".verified-token-cache-size", c.VerifiedTokenCacheSize, "Number of verified tokens to cache. Expiry is checked on lookup; unrequested entries stay until evicted. 0 disables the cache.")
 }
 
 type KeyRetrieverConfig struct {
