@@ -36,6 +36,9 @@ type ServiceEvaluationResult struct {
 // - For direct service calls (access policy), it checks the service's own permissions.
 // - For calls made on behalf of a user (on-behalf-of), it checks the service's delegated permissions.
 //
+// This checks token permissions only. Callers must also enforce the request namespace;
+// a namespace embedded in an API group does not restrict the token's namespace.
+//
 // Pass an empty subresource to check the parent resource.
 // During migration, a missing subresource grant falls back to the parent grant
 // and logs the dependency so callers can migrate before strict enforcement.
@@ -82,6 +85,8 @@ var allowedWildcardGroups = []string{
 	"*.datasource.grafana.app",
 	"*.ext.grafana.app",
 	"*-app", // app plugin IDs
+	// Grafana's runtime-defined API groups, <name>.<namespace>.x.grafana.app
+	"*.*.x.grafana.app",
 }
 
 // IsAllowedWildcardGroup checks if a group is allowed to use wildcard matching.
@@ -94,20 +99,29 @@ func IsAllowedWildcardGroup(group string) bool {
 
 // check wildcard group matching as well as exact match
 func groupMatches(permissionGroup, requestGroup string) bool {
-	// if granted permission is a wildcard, it must be allowlisted and the request must match
-	if suffix, ok := strings.CutPrefix(permissionGroup, "*"); ok {
-		if !slices.Contains(allowedWildcardGroups, permissionGroup) {
-			return false
-		}
-		prefixSegment, ok := strings.CutSuffix(requestGroup, suffix) // e.g. "prometheus.datasource.grafana.app" -> "prometheus", "grafana-example-app" -> "grafana-example"
-		if !ok || len(prefixSegment) == 0 {
-			return false
-		}
-		// the prefix segment must not contain any dots (e.g. "prometheus" is allowed, "prometheus.bad" is not)
-		return !strings.Contains(prefixSegment, ".")
+	if !strings.HasPrefix(permissionGroup, "*") {
+		// otherwise, exact match is required
+		return permissionGroup == requestGroup
 	}
-	// otherwise, exact match is required
-	return permissionGroup == requestGroup
+	// if granted permission is a wildcard, it must be allowlisted and the request must match
+	if !IsAllowedWildcardGroup(permissionGroup) {
+		return false
+	}
+	suffix := permissionGroup[strings.LastIndex(permissionGroup, "*")+1:]
+	prefix, ok := strings.CutSuffix(requestGroup, suffix) // e.g. "prometheus.datasource.grafana.app" -> "prometheus", "grafana-example-app" -> "grafana-example"
+	if !ok {
+		return false
+	}
+	// each "*" stands for exactly one non-empty segment without dots: "*.datasource.grafana.app"
+	// allows "prometheus" but not "prometheus.bad", and "*.*.x.grafana.app" allows "inventory.stacks-1"
+	remaining := strings.Count(permissionGroup, "*")
+	for segment := range strings.SplitSeq(prefix, ".") {
+		if segment == "" || remaining == 0 {
+			return false
+		}
+		remaining--
+	}
+	return remaining == 0
 }
 
 func hasPermissionInToken(tokenPermissions []string, group, resource, subresource, verb string) bool {
