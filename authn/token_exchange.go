@@ -116,6 +116,11 @@ type TokenExchangeRequest struct {
 	Subject *TokenExchangeSubject `json:"subject,omitempty"`
 	// [Optional] ExpiresIn is the duration, in seconds, before the token expires.
 	ExpiresIn *int `json:"expiresIn,omitempty"`
+	// [Optional] RestrictedPermissions narrows the token's permissions to the
+	// intersection of this list and the CAP's permissions. If omitted, the full set of
+	// CAP permissions is used. It has no effect on on-behalf-of tokens, whose permissions
+	// are derived from the subject token or emptied.
+	RestrictedPermissions []string `json:"restrictedPermissions,omitempty"`
 	// [Optional] RestrictedDelegatedPermissions narrows the token's delegated permissions
 	// to the intersection of this list and the CAP's delegated permissions. If omitted,
 	// the full set of CAP delegated permissions is used.
@@ -165,12 +170,16 @@ func (r TokenExchangeRequest) hash(subjectTokenKey string) (string, error) {
 	br.WriteString(strings.Join(audiences, "-"))
 	br.WriteString(subjectTokenKey)
 	br.WriteString(subjectKey)
-	br.WriteString(restrictedPermissionsCacheKey(r.RestrictedDelegatedPermissions))
+	br.WriteString(restrictedPermissionsCacheKey("rp", r.RestrictedPermissions))
+	br.WriteString(restrictedPermissionsCacheKey("rdp", r.RestrictedDelegatedPermissions))
 
 	return br.String(), nil
 }
 
-func restrictedPermissionsCacheKey(permissions []string) string {
+// restrictedPermissionsCacheKey builds a cache key segment for a restricted permission list.
+// The tag keeps different lists with the same values (e.g. restricted permissions vs. restricted
+// delegated permissions) from sharing a key.
+func restrictedPermissionsCacheKey(tag string, permissions []string) string {
 	if len(permissions) == 0 {
 		return ""
 	}
@@ -178,7 +187,7 @@ func restrictedPermissionsCacheKey(permissions []string) string {
 	sorted := make([]string, len(permissions))
 	copy(sorted, permissions)
 	sort.Strings(sorted)
-	return "-" + strings.Join(sorted, "-")
+	return "-" + tag + ":" + strings.Join(sorted, "-")
 }
 
 type subjectTokenCacheClaims struct {

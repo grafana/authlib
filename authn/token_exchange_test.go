@@ -277,6 +277,49 @@ func Test_TokenExchangeClient_Exchange(t *testing.T) {
 		require.Equal(t, 4, calls)
 	})
 
+	t.Run("should not reuse cache for different restricted permissions", func(t *testing.T) {
+		var calls int
+		c := setup(httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			calls++
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"data": {"token": "` + signAccessToken(t, expiresIn) + `"}}`))
+		})))
+
+		base := TokenExchangeRequest{Namespace: "stacks-1", Audiences: []string{"some-service"}}
+		exchange := func(r TokenExchangeRequest) {
+			t.Helper()
+			_, err := c.Exchange(context.Background(), r)
+			assert.NoError(t, err)
+		}
+
+		exchange(base)
+		require.Equal(t, 1, calls)
+
+		// Restricting permissions must not hit the unrestricted entry.
+		restricted := base
+		restricted.RestrictedPermissions = []string{"b:get", "a:get"}
+		exchange(restricted)
+		require.Equal(t, 2, calls)
+
+		// Order doesn't matter, so the same set reuses the cache.
+		reordered := base
+		reordered.RestrictedPermissions = []string{"a:get", "b:get"}
+		exchange(reordered)
+		require.Equal(t, 2, calls)
+
+		// The same values as delegated permissions are a different request.
+		delegated := base
+		delegated.RestrictedDelegatedPermissions = []string{"a:get", "b:get"}
+		exchange(delegated)
+		require.Equal(t, 3, calls)
+
+		// A different set misses the cache.
+		other := base
+		other.RestrictedPermissions = []string{"a:get"}
+		exchange(other)
+		require.Equal(t, 4, calls)
+	})
+
 	t.Run("should use an alternate cache if provided", func(t *testing.T) {
 		testcache := &testCache{data: make(map[string][]byte)}
 
