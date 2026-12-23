@@ -13,6 +13,8 @@ type VerifierConfig struct {
 	// tokens skip signature verification and claims decoding. 0 disables the cache.
 	// Expiry is checked when a token is looked up; an entry that is not requested
 	// again stays in memory until newer tokens evict it.
+	// A cached token does not call the KeyRetriever, so it stays accepted after its
+	// signing key is revoked, until it expires or is evicted.
 	// Only access and id token claims are cached; other claim types ignore this.
 	VerifiedTokenCacheSize int `yaml:"verifiedTokenCacheSize"`
 }
