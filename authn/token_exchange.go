@@ -272,12 +272,13 @@ func (c *TokenExchangeClient) Exchange(ctx context.Context, r TokenExchangeReque
 		return nil, fmt.Errorf("failed to build token exchange cache key: %w", err)
 	}
 
-	token, hit, err := c.tc.getOrFetch(ctx, key, func(ctx context.Context) (string, error) {
+	token, hit, err := c.tc.getOrFetch(ctx, key, func() ([]byte, error) {
 		data, err := json.Marshal(&r)
 		if err != nil {
-			return "", fmt.Errorf("%w: %w", ErrInvalidExchangeResponse, err)
+			return nil, fmt.Errorf("%w: %w", ErrInvalidExchangeResponse, err)
 		}
-
+		return data, nil
+	}, func(ctx context.Context, data []byte) (string, error) {
 		return postForToken(ctx, c.client, c.backoffCfg, span, c.cfg.TokenExchangeURL, c.cfg.Token, data, ErrInvalidExchangeResponse)
 	})
 	span.SetAttributes(attribute.Bool("cache_hit", hit))

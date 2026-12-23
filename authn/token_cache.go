@@ -29,22 +29,31 @@ type tokenCache struct {
 // fetchTimeout bounds a shared fetch, which no single caller's context cancels.
 const fetchTimeout = 30 * time.Second
 
-// getOrFetch returns the cached token for key, or calls fetch to mint one and caches it (best
-// effort) under key before returning. hit reports whether the value came from cache, for callers
-// that want to record it on their span.
+// getOrFetch returns the cached token for key, or calls fetch with the request body to mint one
+// and caches it (best effort) under key before returning. hit reports whether the value came
+// from cache, for callers that want to record it on their span.
 //
 // Concurrent calls for key share one fetch. It keeps ctx's values, such as the trace, but not
 // its cancellation: one caller giving up must not fail the others waiting on the same fetch.
 // Each caller still returns as soon as its own ctx is done.
-func (t *tokenCache) getOrFetch(ctx context.Context, key string, fetch func(ctx context.Context) (string, error)) (token string, hit bool, err error) {
+//
+// The fetch can therefore outlive this call, after which the caller may modify whatever its
+// request points to. So body, which reads the request, only runs before getOrFetch returns, and
+// fetch must not read the request. body is not called on a cache hit.
+func (t *tokenCache) getOrFetch(ctx context.Context, key string, body func() ([]byte, error), fetch func(ctx context.Context, body []byte) (string, error)) (token string, hit bool, err error) {
 	if token, ok := t.get(ctx, key); ok {
 		return token, true, nil
+	}
+
+	data, err := body()
+	if err != nil {
+		return "", false, err
 	}
 
 	results := t.singlef.DoChan(key, func() (any, error) {
 		fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), fetchTimeout)
 		defer cancel()
-		token, err := fetch(fetchCtx)
+		token, err := fetch(fetchCtx, data)
 		if err != nil {
 			return nil, err
 		}

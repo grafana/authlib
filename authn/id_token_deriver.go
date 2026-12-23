@@ -141,12 +141,13 @@ func (c *IDTokenDeriveClient) DeriveIDToken(ctx context.Context, subjectToken, n
 	// clients ever shared a cache instance.
 	key := "derive-" + namespace + "-" + c.tc.subjectTokenCacheKey(subjectToken)
 
-	token, hit, err := c.tc.getOrFetch(ctx, key, func(ctx context.Context) (string, error) {
+	token, hit, err := c.tc.getOrFetch(ctx, key, func() ([]byte, error) {
 		data, err := json.Marshal(&deriveIDTokenRequestBody{SubjectToken: subjectToken, Namespace: namespace})
 		if err != nil {
-			return "", fmt.Errorf("%w: %w", ErrInvalidDeriveIDTokenResponse, err)
+			return nil, fmt.Errorf("%w: %w", ErrInvalidDeriveIDTokenResponse, err)
 		}
-
+		return data, nil
+	}, func(ctx context.Context, data []byte) (string, error) {
 		return postForToken(ctx, c.client, c.backoffCfg, span, c.cfg.DeriveIDTokenURL, c.cfg.Token, data, ErrInvalidDeriveIDTokenResponse)
 	})
 	span.SetAttributes(attribute.Bool("cache_hit", hit))

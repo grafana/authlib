@@ -48,6 +48,8 @@ func TestTokenCacheExpiration(t *testing.T) {
 	}
 }
 
+func noBody() ([]byte, error) { return nil, nil }
+
 func TestTokenCacheSharedFetch(t *testing.T) {
 	t.Run("a caller that gives up doesn't fail the others", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
@@ -55,7 +57,7 @@ func TestTokenCacheSharedFetch(t *testing.T) {
 			token := signAccessToken(t, time.Hour)
 			release := make(chan struct{})
 			fetches := 0
-			fetch := func(ctx context.Context) (string, error) {
+			fetch := func(ctx context.Context, _ []byte) (string, error) {
 				fetches++
 				select {
 				case <-release:
@@ -68,7 +70,7 @@ func TestTokenCacheSharedFetch(t *testing.T) {
 			first, cancelFirst := context.WithCancel(context.Background())
 			firstErr := make(chan error, 1)
 			go func() {
-				_, _, err := tc.getOrFetch(first, "key", fetch)
+				_, _, err := tc.getOrFetch(first, "key", noBody, fetch)
 				firstErr <- err
 			}()
 			synctest.Wait() // The first caller's fetch is in flight.
@@ -79,7 +81,7 @@ func TestTokenCacheSharedFetch(t *testing.T) {
 			}
 			second := make(chan result, 1)
 			go func() {
-				token, _, err := tc.getOrFetch(context.Background(), "key", fetch)
+				token, _, err := tc.getOrFetch(context.Background(), "key", noBody, fetch)
 				second <- result{token, err}
 			}()
 			synctest.Wait() // The second caller waits on the same fetch.
@@ -93,7 +95,7 @@ func TestTokenCacheSharedFetch(t *testing.T) {
 			assert.Equal(t, token, got.token)
 			assert.Equal(t, 1, fetches)
 
-			cached, hit, err := tc.getOrFetch(context.Background(), "key", fetch)
+			cached, hit, err := tc.getOrFetch(context.Background(), "key", noBody, fetch)
 			require.NoError(t, err)
 			assert.True(t, hit, "the shared fetch's token was cached")
 			assert.Equal(t, token, cached)
@@ -104,7 +106,7 @@ func TestTokenCacheSharedFetch(t *testing.T) {
 		type key struct{}
 		tc := &tokenCache{cache: cache.NewLocalCache(cache.Config{})}
 		ctx := context.WithValue(context.Background(), key{}, "trace")
-		_, _, err := tc.getOrFetch(ctx, "key", func(ctx context.Context) (string, error) {
+		_, _, err := tc.getOrFetch(ctx, "key", noBody, func(ctx context.Context, _ []byte) (string, error) {
 			assert.Equal(t, "trace", ctx.Value(key{}))
 			return "token", nil
 		})
@@ -115,7 +117,7 @@ func TestTokenCacheSharedFetch(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			tc := &tokenCache{cache: cache.NewLocalCache(cache.Config{})}
 			start := time.Now()
-			_, _, err := tc.getOrFetch(context.Background(), "key", func(ctx context.Context) (string, error) {
+			_, _, err := tc.getOrFetch(context.Background(), "key", noBody, func(ctx context.Context, _ []byte) (string, error) {
 				<-ctx.Done()
 				return "", ctx.Err()
 			})
