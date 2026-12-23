@@ -2,6 +2,7 @@ package authn
 
 import (
 	"context"
+	"slices"
 
 	"github.com/grafana/authlib/types"
 )
@@ -58,6 +59,26 @@ func (c AccessTokenClaims) getIdentityActor() *ActorClaims {
 
 func (c AccessTokenClaims) IsOnBehalfOfUser() bool {
 	return c.getIdentityActor() != nil
+}
+
+func (c AccessTokenClaims) clone() AccessTokenClaims {
+	c.Scopes = slices.Clone(c.Scopes)
+	c.Permissions = slices.Clone(c.Permissions)
+	c.DelegatedPermissions = slices.Clone(c.DelegatedPermissions)
+	c.Actor = cloneActor(c.Actor)
+	return c
+}
+
+// cloneActor is a function, not a clone method, so *ActorClaims does not opt
+// into the verified token cache.
+func cloneActor(a *ActorClaims) *ActorClaims {
+	if a == nil {
+		return nil
+	}
+	c := *a
+	c.IDTokenClaims = a.IDTokenClaims.clone() //nolint:staticcheck // a.clone() would read as copying the whole actor.
+	c.Actor = cloneActor(a.Actor)
+	return &c
 }
 
 func NewAccessTokenVerifier(cfg VerifierConfig, keys KeyRetriever) *AccessTokenVerifier {

@@ -3,6 +3,7 @@ package authn
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"github.com/grafana/authlib/types"
 )
@@ -46,6 +47,11 @@ func (c IDTokenClaims) getK8sName() string {
 		return c.Email
 	}
 	return c.Identifier
+}
+
+func (c IDTokenClaims) clone() IDTokenClaims {
+	c.Groups = slices.Clone(c.Groups)
+	return c
 }
 
 func NewIDTokenVerifier(cfg VerifierConfig, keys KeyRetriever) *IDTokenVerifier {
