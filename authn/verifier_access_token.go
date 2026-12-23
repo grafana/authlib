@@ -50,7 +50,7 @@ func (c AccessTokenClaims) getIdentityActor() *ActorClaims {
 	}
 
 	actorType := actor.Type
-	if !types.IsIdentityType(actorType, types.TypeUser, types.TypeServiceAccount, types.TypeAnonymous) {
+	if !types.IsIdentityType(actorType, types.TypeUser, types.TypeServiceAccount, types.TypeAnonymous, types.TypeRenderService) {
 		return nil
 	}
 
