@@ -550,7 +550,7 @@ func Test_TokenExchangeClient_Exchange(t *testing.T) {
 	})
 }
 
-func signAccessToken(t *testing.T, expiresIn time.Duration) string {
+func signAccessToken(t testing.TB, expiresIn time.Duration) string {
 	signer, err := jose.NewSigner(jose.SigningKey{
 		Algorithm: jose.ES256,
 		Key:       testPrivateKey,
@@ -565,7 +565,7 @@ func signAccessToken(t *testing.T, expiresIn time.Duration) string {
 	return token
 }
 
-func signSubjectToken(t *testing.T, expiresIn time.Duration, subject string, actor *ActorClaims) string {
+func signSubjectToken(t testing.TB, expiresIn time.Duration, subject string, actor *ActorClaims) string {
 	signer, err := jose.NewSigner(jose.SigningKey{
 		Algorithm: jose.ES256,
 		Key:       testPrivateKey,
@@ -586,4 +586,50 @@ func signSubjectToken(t *testing.T, expiresIn time.Duration, subject string, act
 	require.NoError(t, err)
 
 	return token
+}
+
+// A canceled Exchange can return before its shared fetch has sent the request. The caller may
+// then reuse what the request pointed to, which must not change the request that is sent: its
+// token is cached under the original request's key.
+func TestExchangeCanceledCallerReusesRequest(t *testing.T) {
+	minted := signAccessToken(t, time.Hour)
+	bodies := make(chan []byte, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		assert.NoError(t, err)
+		bodies <- body
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]string{"token": minted}})
+	}))
+	defer srv.Close()
+	c, err := NewTokenExchangeClient(TokenExchangeConfig{Token: "some-token", TokenExchangeURL: srv.URL})
+	require.NoError(t, err)
+
+	expiresIn := 60
+	r := TokenExchangeRequest{
+		Namespace:                      "stacks-1",
+		Audiences:                      []string{"some-service"},
+		Subject:                        &TokenExchangeSubject{Identifier: "1", Type: "user", Namespace: "stacks-1", Groups: []string{"group-1"}},
+		ExpiresIn:                      &expiresIn,
+		RestrictedDelegatedPermissions: []string{"some-permission"},
+	}
+	want, err := json.Marshal(r)
+	require.NoError(t, err)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err = c.Exchange(ctx, r)
+	require.ErrorIs(t, err, context.Canceled)
+
+	r.Audiences[0] = "other-service"
+	r.Subject.Identifier = "2"
+	r.Subject.Groups[0] = "group-2"
+	*r.ExpiresIn = 120
+	r.RestrictedDelegatedPermissions[0] = "other-permission"
+
+	select {
+	case got := <-bodies:
+		assert.JSONEq(t, string(want), string(got))
+	case <-time.After(10 * time.Second):
+		t.Fatal("the shared fetch did not send its request")
+	}
 }

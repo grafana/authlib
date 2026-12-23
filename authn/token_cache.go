@@ -3,6 +3,7 @@ package authn
 import (
 	"context"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/go-jose/go-jose/v4/jwt"
@@ -19,29 +20,93 @@ import (
 type tokenCache struct {
 	cache   cache.Cache
 	singlef singleflight.Group
+
+	// subjectKeys memoizes subjectTokenCacheKey, which parses a JWT, so a cache hit doesn't
+	// parse the subject token again on every call.
+	subjectKeys subjectKeyMemo
 }
 
-// getOrFetch returns the cached token for key, or calls fetch to mint one and caches it (best
-// effort) under key before returning. hit reports whether the value came from cache, for callers
-// that want to record it on their span.
-func (t *tokenCache) getOrFetch(ctx context.Context, key string, fetch func() (string, error)) (token string, hit bool, err error) {
+// fetchTimeout bounds a shared fetch, which no single caller's context cancels.
+const fetchTimeout = 30 * time.Second
+
+// getOrFetch returns the cached token for key, or calls fetch with the request body to mint one
+// and caches it (best effort) under key before returning. hit reports whether the value came
+// from cache, for callers that want to record it on their span.
+//
+// Concurrent calls for key share one fetch. It keeps ctx's values, such as the trace, but not
+// its cancellation: one caller giving up must not fail the others waiting on the same fetch.
+// Each caller still returns as soon as its own ctx is done.
+//
+// The fetch can therefore outlive this call, after which the caller may modify whatever its
+// request points to. So body, which reads the request, only runs before getOrFetch returns, and
+// fetch must not read the request. body is not called on a cache hit.
+func (t *tokenCache) getOrFetch(ctx context.Context, key string, body func() ([]byte, error), fetch func(ctx context.Context, body []byte) (string, error)) (token string, hit bool, err error) {
 	if token, ok := t.get(ctx, key); ok {
 		return token, true, nil
 	}
 
-	v, err, _ := t.singlef.Do(key, func() (any, error) {
-		token, err := fetch()
+	data, err := body()
+	if err != nil {
+		return "", false, err
+	}
+
+	results := t.singlef.DoChan(key, func() (any, error) {
+		fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), fetchTimeout)
+		defer cancel()
+		token, err := fetch(fetchCtx, data)
 		if err != nil {
 			return nil, err
 		}
 		// A valid token was already minted, so a caching failure shouldn't fail the call.
-		_ = t.set(ctx, key, token)
+		_ = t.set(fetchCtx, key, token)
 		return token, nil
 	})
-	if err != nil {
-		return "", false, err
+	select {
+	case <-ctx.Done():
+		return "", false, ctx.Err()
+	case result := <-results:
+		if result.Err != nil {
+			return "", false, result.Err
+		}
+		return result.Val.(string), false, nil
 	}
-	return v.(string), false, nil
+}
+
+// subjectTokenCacheKey returns the cache key part for subjectToken, memoized.
+func (t *tokenCache) subjectTokenCacheKey(subjectToken string) string {
+	return t.subjectKeys.get(subjectToken)
+}
+
+// maxSubjectKeys bounds subjectKeyMemo. Past it, the memo starts over: a miss only costs a parse.
+const maxSubjectKeys = 1024
+
+// subjectKeyMemo memoizes subjectTokenCacheKey by the exact subject token. The key is a pure
+// function of the token, so a memoized key is always the one a parse would return. It is kept
+// in process memory only, never in the token cache, which may be shared or remote.
+type subjectKeyMemo struct {
+	mu   sync.RWMutex
+	keys map[string]string
+}
+
+func (m *subjectKeyMemo) get(subjectToken string) string {
+	if subjectToken == "" {
+		return ""
+	}
+	m.mu.RLock()
+	key, ok := m.keys[subjectToken]
+	m.mu.RUnlock()
+	if ok {
+		return key
+	}
+
+	key = subjectTokenCacheKey(subjectToken)
+	m.mu.Lock()
+	if m.keys == nil || len(m.keys) >= maxSubjectKeys {
+		m.keys = make(map[string]string)
+	}
+	m.keys[subjectToken] = key
+	m.mu.Unlock()
+	return key
 }
 
 func (t *tokenCache) get(ctx context.Context, key string) (string, bool) {
