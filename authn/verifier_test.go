@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"slices"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -340,6 +341,56 @@ func TestVerifier_VerifiedTokenCache(t *testing.T) {
 		assert.Nil(t, verifier.verified)
 		assert.Equal(t, 2, keys.gets)
 	})
+}
+
+// TestVerifier_VerifiedTokenCacheConcurrent has callers modify the claims they get
+// while others verify the same tokens. Run with -race to also catch shared memory
+// that does not show up as wrong claims.
+func TestVerifier_VerifiedTokenCacheConcurrent(t *testing.T) {
+	keys := classificationKeyRetriever{key: &jose.JSONWebKey{Key: firstKey.Public(), KeyID: firstKeyID, Algorithm: string(jose.ES256)}}
+	exp := time.Now().Add(time.Hour).Truncate(time.Second)
+	tokens := make([]string, 4)
+	for i := range tokens {
+		tokens[i] = benchSign(t, TokenTypeAccess, jwt.Claims{Audience: jwt.Audience{"a"}, Expiry: jwt.NewNumericDate(exp)}, AccessTokenClaims{
+			Namespace: fmt.Sprintf("stacks-%d", i),
+			Scopes:    []string{"s"},
+			Actor:     &ActorClaims{Subject: "user:1", IDTokenClaims: IDTokenClaims{Groups: []string{"g"}}},
+		})
+	}
+
+	// Size 2 is smaller than the number of tokens, so hits, misses and evictions overlap.
+	for _, size := range []int{2, 10} {
+		t.Run(fmt.Sprintf("size %d", size), func(t *testing.T) {
+			verifier := NewAccessTokenVerifier(VerifierConfig{AllowedAudiences: []string{"a"}, VerifiedTokenCacheSize: size}, keys)
+			var wg sync.WaitGroup
+			for g := range 8 {
+				wg.Go(func() {
+					for i := range 100 {
+						n := (g + i) % len(tokens)
+						claims, err := verifier.Verify(context.Background(), tokens[n])
+						if !assert.NoError(t, err) {
+							return
+						}
+						ok := assert.Equal(t, fmt.Sprintf("stacks-%d", n), claims.Rest.Namespace) &&
+							assert.Equal(t, jwt.Audience{"a"}, claims.Audience) &&
+							assert.Equal(t, exp, claims.Expiry.Time()) &&
+							assert.Equal(t, []string{"s"}, claims.Rest.Scopes) &&
+							assert.Equal(t, "user:1", claims.Rest.Actor.Subject) &&
+							assert.Equal(t, []string{"g"}, claims.Rest.Actor.Groups)
+						if !ok {
+							return
+						}
+						claims.Audience[0] = "changed"
+						*claims.Expiry = 0
+						claims.Rest.Scopes[0] = "changed"
+						claims.Rest.Actor.Subject = "changed"
+						claims.Rest.Actor.Groups[0] = "changed"
+					}
+				})
+			}
+			wg.Wait()
+		})
+	}
 }
 
 // TestCloneClaims fills every field, so a field added to the claim types
